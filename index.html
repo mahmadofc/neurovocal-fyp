@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeuroVocal Pro</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700&family=Rajdhani:wght@500&display=swap" rel="stylesheet">
+    <style>
+        :root{--c1:#00f3ff;--c2:#0066ff;--bg:#0f172a;}
+        body{margin:0;background:var(--bg);color:#fff;font-family:'Rajdhani',sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden;}
+        header{height:50px;border-bottom:1px solid var(--c2);display:flex;align-items:center;padding:0 20px;justify-content:space-between;background:#000;}
+        .logo{font-family:'Orbitron';color:var(--c1);letter-spacing:1px;}
+        .main{display:grid;grid-template-columns:2fr 1fr;flex:1;height:calc(100vh - 50px);}
+        .vid-box{position:relative;background:#000;display:flex;justify-content:center;align-items:center;}
+        video{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:0.6;}
+        canvas{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);z-index:2;}
+        .hud{position:absolute;top:10px;left:10px;z-index:10;font-family:'Orbitron';}
+        .stat{background:rgba(0,0,0,0.7);padding:5px 10px;border-left:3px solid var(--c1);margin-bottom:5px;font-size:14px;}
+        .stat span{color:var(--c1);font-weight:bold;margin-left:10px;}
+        .panel{background:#1e293b;padding:15px;border-left:1px solid var(--c2);display:flex;flex-direction:column;gap:15px;overflow-y:auto;}
+        textarea{width:100%;background:#000;border:1px solid #444;color:#fff;padding:10px;font-size:18px;resize:none;height:80px;}
+        .grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;}
+        button{background:var(--c2);border:none;color:#fff;padding:10px;cursor:pointer;font-family:'Orbitron';}
+        button:hover{background:var(--c1);color:#000;}
+        button.tm{background:#444;}
+        .list{list-style:none;padding:0;margin:0;max-height:150px;overflow-y:auto;border:1px solid #333;}
+        .list li{padding:5px;border-bottom:1px solid #333;display:flex;justify-content:space-between;}
+        #loader{position:fixed;inset:0;background:#000;z-index:99;display:flex;justify-content:center;align-items:center;flex-direction:column;}
+    </style>
+</head>
+<body>
+    <div id="loader"><h2 style="color:#00f3ff;font-family:'Orbitron'">SYSTEM INITIALIZING...</h2></div>
+    <header><div class="logo">NEUROVOCAL PRO</div><div style="font-size:12px;color:#888">CAMERA STATUS: ACTIVE</div></header>
+    <div class="main">
+        <div class="vid-box">
+            <video id="v"></video><canvas id="c"></canvas>
+            <div class="hud">
+                <div class="stat">GESTURE <span id="g-name">--</span></div>
+                <div class="stat">CONFIDENCE <span id="g-conf">0%</span></div>
+                <div class="stat">LOCK <span id="g-lock">0/15</span></div>
+            </div>
+        </div>
+        <div class="panel">
+            <div style="font-family:'Orbitron';color:var(--c1)">OUTPUT BUFFER</div>
+            <textarea id="out" placeholder="Speech output..."></textarea>
+            <div class="grid">
+                <button onclick="app.act('SPACE')">_</button>
+                <button onclick="app.act('BACK')">DEL</button>
+                <button onclick="app.act('CLEAR')">CLR</button>
+            </div>
+            <button style="padding:15px;font-size:1.2em" onclick="app.speak()">🔊 SPEAK</button>
+            <hr style="border-color:#333;width:100%">
+            <div style="display:flex;justify-content:space-between">
+                <span style="font-family:'Orbitron'">TRAINING</span>
+                <button class="tm" onclick="document.getElementById('tr-box').style.display='block'">NEW</button>
+            </div>
+            <div id="tr-box" style="display:none;background:#000;padding:10px;border:1px solid var(--c1)">
+                <input type="text" id="t-name" placeholder="Gesture Name" style="width:100%;margin-bottom:5px;">
+                <button style="width:100%" onclick="app.train()">CAPTURE</button>
+            </div>
+            <ul class="list" id="g-list"></ul>
+            <button class="tm" onclick="app.saveJSON()">EXPORT DATA</button>
+        </div>
+    </div>
+    <script>
+        class Engine {
+            constructor(){
+                this.v=document.getElementById('v');
+                this.c=document.getElementById('c');
+                this.ctx=this.c.getContext('2d');
+                this.db=JSON.parse(localStorage.getItem('nv_db'))||[];
+                this.stab=0; this.last=''; this.pend=null;
+                this.init(); this.ui();
+            }
+            init(){
+                const h=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+                h.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:0.7,minTrackingConfidence:0.5});
+                h.onResults(this.onR.bind(this));
+                new Camera(this.v,{onFrame:async()=>{await h.send({image:this.v})},width:1280,height:720}).start().then(()=>document.getElementById('loader').style.display='none');
+            }
+            onR(res){
+                this.c.width=this.v.videoWidth; this.c.height=this.v.videoHeight;
+                this.ctx.clearRect(0,0,this.c.width,this.c.height);
+                if(res.multiHandLandmarks.length>0){
+                    const lm=res.multiHandLandmarks[0];
+                    drawConnectors(this.ctx,lm,HAND_CONNECTIONS,{color:'#00f3ff',lineWidth:2});
+                    drawLandmarks(this.ctx,lm,{color:'#ff0055',lineWidth:1});
+                    const sig=this.getSig(lm);
+                    if(this.pend){ this.db.push({n:this.pend,s:sig}); localStorage.setItem('nv_db',JSON.stringify(this.db)); this.pend=null; this.ui(); alert('Saved!'); return;}
+                    const m=this.match(sig);
+                    document.getElementById('g-name').innerText=m.n;
+                    document.getElementById('g-conf').innerText=Math.floor(m.s)+'%';
+                    if(m.s>80 && m.n!=='Unknown'){
+                        if(this.last===m.n) this.stab++; else {this.stab=0;this.last=m.n;}
+                    } else this.stab=0;
+                    document.getElementById('g-lock').innerText=this.stab+'/15';
+                    if(this.stab===15){ this.act(m.n); this.stab=0; }
+                }
+            }
+            getSig(lm){
+                const w=lm[0], m=lm[9], sc=Math.hypot(w.x-m.x, w.y-m.y);
+                return [4,8,12,16,20].map(i=>Math.hypot(w.x-lm[i].x, w.y-lm[i].y)/sc);
+            }
+            match(sig){
+                if(!this.db.length) return {n:'No Data',s:0};
+                let best={n:'Unknown',s:0}, min=Infinity;
+                this.db.forEach(g=>{
+                    let e=g.s.reduce((a,v,i)=>a+Math.abs(v-sig[i]),0);
+                    if(e<min){min=e; best={n:g.n,s:Math.max(0,100-(e*30))};}
+                });
+                return min>1.5?{n:'Unknown',s:0}:best;
+            }
+            act(cmd){
+                const el=document.getElementById('out');
+                if(cmd==='SPACE') el.value+=' ';
+                else if(cmd==='BACK') el.value=el.value.slice(0,-1);
+                else if(cmd==='CLEAR') el.value='';
+                else el.value+=cmd;
+                el.scrollTop=el.scrollHeight;
+            }
+            speak(){ window.speechSynthesis.speak(new SpeechSynthesisUtterance(document.getElementById('out').value)); }
+            train(){ const n=document.getElementById('t-name').value; if(n) this.pend=n; }
+            ui(){ document.getElementById('g-list').innerHTML=this.db.map((g,i)=>`<li>${g.n} <b onclick="app.del(${i})" style="color:red;cursor:pointer">X</b></li>`).join(''); }
+            del(i){ this.db.splice(i,1); localStorage.setItem('nv_db',JSON.stringify(this.db)); this.ui(); }
+            saveJSON(){ 
+                const a=document.createElement('a'); a.href='data:text/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(this.db));
+                a.download='gestures.json'; document.body.appendChild(a); a.click(); 
+            }
+        }
+        const app=new Engine();
+    </script>
+</body>
+</html>
